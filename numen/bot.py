@@ -424,6 +424,17 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
         api_key=settings.openai_api_key,
         settings=OpenAILLMService.Settings(model=agent.llm.model, system_instruction=prompt),
     )
+    async def warm_llm():
+        """The call's first LLM request opens a new connection to OpenAI and was taking 0.7-4.6 s
+        to start answering (later ones ~0.45 s), so the caller's first question waited. Make a
+        one-token request while the greeting plays: the connection is open by the time they ask."""
+        try:
+            await llm._client.chat.completions.create(
+                model=agent.llm.model, max_completion_tokens=1,
+                messages=[{"role": "system", "content": prompt}, {"role": "user", "content": "Hello"}])
+        except Exception as e:
+            logger.debug(f"LLM warm-up failed (harmless): {e}")
+
     tools = [search_knowledge_base] if kb else []
     if agent.routing.can_transfer:
         tools.append(transfer_to_live_agent)
@@ -524,6 +535,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
             return
         log.event("call_connected", office_open=open_now, route="agent")
         asyncio.create_task(kb_client.warm(kb))
+        asyncio.create_task(warm_llm())
         # The greeting is spoken verbatim, and added to the context so the LLM knows the
         # caller has been greeted.
         await session.say(agent.greeting, source="greeting")
