@@ -178,9 +178,13 @@ _CLOSING_END = re.compile(
     r"have a (?:good|nice|great) (?:day|one|night|evening))[\s,.!?-]*$", re.I)
 
 
+# Hesitations and cut-off words the speech-to-text writes out ("uh", "That's- that's all").
+_DISFLUENCY = re.compile(r"\b(?:uh+|um+|er+|hmm+|mm+)\b[,.]?|\b[\w']+-(?=\s|$)", re.I)
+
+
 def is_closing(text: str) -> bool:
     """The caller's whole turn is a sign-off that ends in words nobody continues after."""
-    t = text.strip()
+    t = re.sub(r"\s+", " ", _DISFLUENCY.sub(" ", text)).strip()
     return is_short_reply(t) and bool(_CLOSING_END.search(t))
 
 
