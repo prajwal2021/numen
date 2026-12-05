@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import os
 import re
+import time
 from typing import Literal
 
 from loguru import logger
@@ -26,6 +27,7 @@ from pipecat.frames.frames import (
     MixerEnableFrame,
     MixerUpdateSettingsFrame,
     TTSSpeakFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -56,6 +58,40 @@ from .capacity import limiter
 from .calllog import CallLog
 from .models import Agent, KnowledgeBase
 from .prompt import system_prompt
+
+# Twilio sends 20 ms of audio per message; passing each on as its own STT message is 50 a
+# second, and a burst of them (the caller's network catching up after a hiccup) makes
+# ElevenLabs end the session ("audio data is being sent too frequently"), leaving the agent
+# deaf until it reconnects. Batch it: at most one message per STT_SEND_INTERVAL_S, whatever
+# arrives in between goes together. When the caller stops talking the rest is sent before the
+# commit, so the end of what they said isn't held back.
+STT_SEND_INTERVAL_S = 0.1
+
+
+class BatchedElevenLabsSTT(ElevenLabsRealtimeSTTService):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pending = bytearray()
+        self._last_send = 0.0
+
+    async def _send_pending(self):
+        audio, self._pending = bytes(self._pending), bytearray()
+        self._last_send = time.monotonic()
+        async for frame in super().run_stt(audio):
+            if frame is not None:
+                await self.push_frame(frame)
+
+    async def run_stt(self, audio: bytes):
+        self._pending.extend(audio)
+        if time.monotonic() - self._last_send >= STT_SEND_INTERVAL_S:
+            await self._send_pending()
+        yield None
+
+    async def process_frame(self, frame, direction):
+        if isinstance(frame, VADUserStoppedSpeakingFrame) and self._pending:
+            await self._send_pending()
+        await super().process_frame(frame, direction)
+
 
 UNASSIGNED_MESSAGE = "We're sorry, this number is not set up yet. Please try again later. Goodbye."
 
@@ -158,7 +194,11 @@ async def search_knowledge_base(params: FunctionCallParams, question: str):
     """Answer the caller's question from the knowledge base.
 
     Args:
-        question: The caller's question, in their own words.
+        question: The caller's question as one clear, complete question. Resolve follow-ups
+            from the conversation ("how much is it?" -> what "it" is), and fix words the
+            phone line clearly misheard, using the topics of this line ("birds on LinkedIn"
+            -> "badges on LinkedIn"). Keep the caller's meaning; don't add topics they didn't
+            ask about.
     """
     s: CallSession = params.app_resources
     k = s.agent.knowledge
@@ -371,7 +411,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
         ),
     )
     conv = agent.conversation
-    stt = ElevenLabsRealtimeSTTService(
+    stt = BatchedElevenLabsSTT(
         api_key=settings.elevenlabs_api_key,
         settings=ElevenLabsRealtimeSTTService.Settings(
             language=None if conv.caller_language == "auto" else Language(conv.caller_language),
@@ -397,9 +437,13 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
     async def on_function_calls_started(service, function_calls):
         session.tool_called = True
         filler = agent.knowledge.lookup_filler
-        if filler and any(c.function_name == "search_knowledge_base" for c in function_calls):
+        # After a nudge the caller has just heard the LLM's own "let me check": don't say it twice.
+        if (filler and not session.nudged
+                and any(c.function_name == "search_knowledge_base" for c in function_calls)):
             log.event("bot_said", source="lookup_filler", text=filler)
-            await service.push_frame(TTSSpeakFrame(filler))
+            # Kept out of the LLM's context: seeing its own turns open with the filler, the LLM
+            # starts writing it as text instead of calling the lookup, and callers hear it twice.
+            await service.push_frame(TTSSpeakFrame(filler, append_to_context=False))
 
     vad_model = await _vad_models.take()
     turn_analyzer = await _turn_analyzers.take()

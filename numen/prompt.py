@@ -52,16 +52,24 @@ def _knowledge(agent: Agent) -> str:
         )
     else:
         delivery = (
-            "Say the returned text to the caller in your own natural voice, keeping all facts, prices "
-            "and names exactly as returned. Don't add anything that isn't in it."
+            "When the tool finds an answer, say the returned text to the caller in your own natural "
+            "voice, keeping all facts, prices and names exactly as returned. Don't add anything that "
+            "isn't in it."
             + (f' Then ask "{k.follow_up}"' if k.follow_up else "")
+            + " When it finds no answer, say its returned text exactly as it is, adding nothing (no "
+            "extra question, no follow-up)."
         )
     transfer_ok = agent.routing.can_transfer
     return (
         "# Knowledge Base (strict - this overrides everything above)\n\n"
         "You have NO knowledge of your own. Every fact you give a caller must come from the knowledge base.\n\n"
         f"- {scope}\n"
-        "- Never state a fact, number, name, date, price, definition, or calculation from your own "
+        "- A caller who describes their situation without asking anything directly (\"I'm going "
+        "back to work after a few years off\") is asking whether and how this can help them: "
+        "look that up.\n"
+        + (f"- If the caller just says yes to \"{k.follow_up}\", ask what they'd like to know. Don't "
+           "search for a question they didn't ask.\n" if k.follow_up else "")
+        + "- Never state a fact, number, name, date, price, definition, or calculation from your own "
         "knowledge, even if you are sure of it. If you are unsure whether something needs a lookup, look it up.\n"
         f"- {delivery}\n"
         "- If the tool says it has no answer, the system tells the caller"

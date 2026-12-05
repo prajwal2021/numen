@@ -61,7 +61,7 @@ class KnowledgeConfig(BaseModel):
     # Send every question to the KB, even off-topic ones (the KB decides what's in scope).
     route_all_questions: bool = True
     lookup_filler: str = "Let me check on that."
-    follow_up: str = "Would you like additional information on this topic?"
+    follow_up: str = "Is there anything else I can help you with?"
     # A faint keyboard-typing sound under the line while a lookup runs.
     typing_sound: bool = True
 
