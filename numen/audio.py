@@ -25,6 +25,7 @@ from pipecat.frames.frames import (
     VADUserStoppedSpeakingFrame,
 )
 from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnStartStrategy
+from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.utils.text.word_count import count_spoken_words
 
 # ---------------------------------------------------------------------------- typing sound
@@ -169,6 +170,44 @@ HELD_REPLY_SECS = 5.0
 
 def is_short_reply(text: str) -> bool:
     return bool(text.strip()) and bool(_SHORT_REPLY.match(text.strip()))
+
+
+# Words that end a call. "Thank you" alone isn't one: "Thanks. And what about..." goes on.
+_CLOSING_END = re.compile(
+    r"\b(?:that'?s (?:all|it)|nothing else|bye(?: bye)?|goodbye|good bye|"
+    r"have a (?:good|nice|great) (?:day|one|night|evening))[\s,.!?-]*$", re.I)
+
+
+def is_closing(text: str) -> bool:
+    """The caller's whole turn is a sign-off that ends in words nobody continues after."""
+    t = text.strip()
+    return is_short_reply(t) and bool(_CLOSING_END.search(t))
+
+
+class ClosingAwareTurnStopStrategy(TurnAnalyzerUserTurnStopStrategy):
+    """The smart-turn model ends the caller's turn, except that a clear sign-off ("thank you,
+    that's all", "okay, bye") ends it as soon as it's transcribed. The model hears "That's
+    all." as unfinished, so the goodbye waited out the 2.5 s stop timeout on every call."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._turn_text = ""
+
+    async def handle_user_turn_started(self):
+        await super().handle_user_turn_started()
+        self._turn_text = ""
+
+    async def handle_user_turn_stopped(self):
+        await super().handle_user_turn_stopped()
+        self._turn_text = ""
+
+    async def _handle_transcription(self, frame: TranscriptionFrame):
+        self._turn_text = f"{self._turn_text} {frame.text}".strip()
+        await super()._handle_transcription(frame)
+        if not self._vad_user_speaking and is_closing(self._turn_text):
+            self._turn_complete = True
+            self._transcript_finalized = True
+            await self._maybe_report_user_turn_stopped()
 
 
 def frame_dbfs(pcm: bytes) -> float:

@@ -48,12 +48,16 @@ from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
 from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
 from pipecat.turns.user_mute.base_user_mute_strategy import BaseUserMuteStrategy
-from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from . import audit, kb_client, routing, store
-from .audio import LOUDNESS_DB_BY_FILTER, CallerSpeechTurnStartStrategy, TypingMixer
+from .audio import (
+    LOUDNESS_DB_BY_FILTER,
+    CallerSpeechTurnStartStrategy,
+    ClosingAwareTurnStopStrategy,
+    TypingMixer,
+)
 from .capacity import limiter
 from .calllog import CallLog
 from .models import Agent, KnowledgeBase
@@ -482,7 +486,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
             # once it stops) ends after this long without the caller speaking. Default 5 s.
             user_turn_stop_timeout=2.5,
             user_turn_strategies=UserTurnStrategies(
-                start=[caller_speech], stop=[TurnAnalyzerUserTurnStopStrategy(turn_analyzer=turn_analyzer)]),
+                start=[caller_speech], stop=[ClosingAwareTurnStopStrategy(turn_analyzer=turn_analyzer)]),
         ),
     )
 
