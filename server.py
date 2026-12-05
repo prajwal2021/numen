@@ -28,6 +28,7 @@ from fastapi import FastAPI, Request, WebSocket  # noqa: E402
 from fastapi.exceptions import RequestValidationError  # noqa: E402
 from fastapi.responses import JSONResponse, Response  # noqa: E402
 from loguru import logger  # noqa: E402
+from twilio.request_validator import RequestValidator  # noqa: E402
 from pipecat.runner.types import WebSocketRunnerArguments  # noqa: E402
 
 from numen import accounts, api, api_users, audit, bot, kb_docs, routing, store  # noqa: E402
@@ -170,6 +171,36 @@ async def _public_host(request: Request) -> str:
     return host.removeprefix("https://").removeprefix("http://").rstrip("/")
 
 
+# Twilio signs every webhook request with the account's auth token. Without checking it, anyone
+# who finds these URLs could start agent sessions (spending OpenAI and ElevenLabs credit and
+# taking call slots) or fake a transfer outcome. TWILIO_SIGNATURE_CHECK=off turns it off (only
+# for local testing without Twilio).
+SIGNATURE_CHECK = os.getenv("TWILIO_SIGNATURE_CHECK", "on").lower() not in ("off", "0", "false", "no")
+
+
+async def _from_twilio(request: Request, form) -> bool:
+    if not SIGNATURE_CHECK:
+        return True
+    settings = await asyncio.to_thread(store.get_settings)
+    if not settings.twilio_auth_token:
+        logger.warning("No Twilio auth token configured: can't verify webhook signatures")
+        return True
+    # The URL Twilio requested: our public base (which includes any path prefix nginx strips,
+    # e.g. /numen-voice) plus the path and query this app sees.
+    host = await _public_host(request)
+    url = f"https://{host}{request.url.path}" + (f"?{request.url.query}" if request.url.query else "")
+    ok = RequestValidator(settings.twilio_auth_token).validate(
+        url, dict(form), request.headers.get("x-twilio-signature", ""))
+    if not ok:
+        logger.warning(f"Rejected a {request.url.path} request without a valid Twilio signature "
+                       f"from {client_ip(request)}")
+    return ok
+
+
+def _forbidden() -> Response:
+    return Response("Forbidden", status_code=403)
+
+
 def _twiml(body: str) -> Response:
     return Response(f'<?xml version="1.0" encoding="UTF-8"?><Response>{body}</Response>',
                     media_type="application/xml")
@@ -235,6 +266,8 @@ async def _admit_twiml(request: Request, agent: Agent, frm: str | None, to: str 
 async def incoming_call(request: Request):
     """Twilio voice webhook for every connected number."""
     form = await request.form()
+    if not await _from_twilio(request, form):
+        return _forbidden()
     to, frm, sid = form.get("To"), form.get("From"), form.get("CallSid")
     # Database lookups are blocking; keep them off the event loop that carries every live call's audio.
     number = await asyncio.to_thread(store.number_for, to)
@@ -258,6 +291,8 @@ async def incoming_call(request: Request):
 @app.post("/incoming/hold")
 async def incoming_hold(request: Request, ticket: str = ""):
     """The hold loop: every few seconds a queued caller's call comes back here."""
+    if not await _from_twilio(request, await request.form()):
+        return _forbidden()
     d = limiter.poll(ticket)
     if d.status == "queued":
         return await _hold(request, d)
@@ -290,6 +325,8 @@ async def transfer_done(request: Request, agent_id: str = ""):
     """Twilio comes back here when a transfer's <Dial> ends. Answered: the call is over.
     Busy, no answer or failed: tell the caller instead of hanging up on them in silence."""
     form = await request.form()
+    if not await _from_twilio(request, form):
+        return _forbidden()
     sid, status = form.get("CallSid") or "", form.get("DialCallStatus") or "unknown"
     try:
         duration = float(form.get("DialCallDuration") or 0) or None

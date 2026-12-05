@@ -93,6 +93,9 @@ class BatchedElevenLabsSTT(ElevenLabsRealtimeSTTService):
         await super().process_frame(frame, direction)
 
 
+# Off only with TWILIO_SIGNATURE_CHECK=off (local testing): then /incoming isn't checked either.
+REQUIRE_RESERVATION = os.getenv("TWILIO_SIGNATURE_CHECK", "on").lower() not in ("off", "0", "false", "no")
+
 UNASSIGNED_MESSAGE = "We're sorry, this number is not set up yet. Please try again later. Goodbye."
 
 
@@ -586,8 +589,14 @@ async def bot(runner_args: RunnerArguments) -> None:
     _, call_data = await parse_telephony_websocket(runner_args.websocket)
     params = call_data.get("body") or {}  # <Parameter>s from the TwiML in server.py
     call_sid = call_data.call_id
-    # The slot reserved at /incoming becomes live here. No slot (reservation expired, or someone
-    # opened /ws directly) and the server is full: refuse rather than degrade every live call.
+    # Only streams for calls admitted by the (signature-checked) /incoming webhook may run: a
+    # stream opened directly, with no reservation, would otherwise get an agent session.
+    if REQUIRE_RESERVATION and not limiter.is_reserved(call_sid):
+        logger.warning(f"Refused media stream for {call_sid}: no call was admitted with that SID")
+        await runner_args.websocket.close()
+        return
+    # The slot reserved at /incoming becomes live here. No slot (reservation expired) and the
+    # server is full: refuse rather than degrade every live call.
     if not limiter.connect(call_sid, params.get("from") or ""):
         logger.warning(f"Refused media stream for {call_sid}: at capacity or draining")
         await runner_args.websocket.close()

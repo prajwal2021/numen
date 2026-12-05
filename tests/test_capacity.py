@@ -110,3 +110,12 @@ def test_webhook_retry_is_idempotent():
     assert l.admit("a").status == "admitted"
     assert l.admit("a").status == "admitted"
     assert l.active == 1
+
+
+def test_is_reserved_only_for_admitted_calls():
+    l, clk = make()
+    assert not l.is_reserved("x")
+    l.admit("a")
+    assert l.is_reserved("a")
+    clk.t += 31  # reservation expired without the stream connecting
+    assert not l.is_reserved("a")

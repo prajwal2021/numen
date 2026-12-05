@@ -183,6 +183,11 @@ class CallLimiter:
         self.stats["peak_active"] = max(self.stats["peak_active"], self.live)
         return True
 
+    def is_reserved(self, call_sid: str) -> bool:
+        """A slot is held for this call (it came through /incoming, or is already live)."""
+        self._sweep()
+        return call_sid in self._slots
+
     def release(self, call_sid: str) -> None:
         """The call ended (or never connected)."""
         self._slots.pop(call_sid, None)
