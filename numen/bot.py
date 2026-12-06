@@ -207,7 +207,8 @@ async def search_knowledge_base(params: FunctionCallParams, question: str):
             from the conversation ("how much is it?" -> what "it" is), and fix words the
             phone line clearly misheard, using the topics of this line ("birds on LinkedIn"
             -> "badges on LinkedIn"). Keep the caller's meaning; don't add topics they didn't
-            ask about.
+            ask about, and don't add the organization's or program's name (the knowledge base
+            is already only about it, and the extra words make the search worse).
     """
     s: CallSession = params.app_resources
     k = s.agent.knowledge
