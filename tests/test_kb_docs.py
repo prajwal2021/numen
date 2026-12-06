@@ -77,3 +77,42 @@ def test_search_returns_the_closest_passages():
 def test_no_answer_marker():
     assert kb_docs.is_no_answer("NO_ANSWER") and kb_docs.is_no_answer(" no_answer. ")
     assert not kb_docs.is_no_answer("The fee is $10.")
+
+
+class _FakeOpenAI:
+    """Stands in for AsyncOpenAI: embeds everything as [1, 0, 0] and replies with `reply`."""
+
+    def __init__(self, reply):
+        from types import SimpleNamespace as NS
+        self.calls = []
+
+        async def embed(**kw):
+            return NS(data=[NS(embedding=[1.0, 0.0, 0.0]) for _ in kw["input"]])
+
+        async def chat(**kw):
+            self.calls.append(kw)
+            return NS(choices=[NS(message=NS(content=reply))])
+
+        self.embeddings = NS(create=embed)
+        self.chat = NS(completions=NS(create=chat))
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ("The fee is $10.", (True, "The fee is $10.")),
+    ("NO_ANSWER", (False, None)),
+    ("Master's degrees start in fall. NO_ANSWER", (True, "Master's degrees start in fall.")),
+    ("", (False, None)),
+])
+def test_answer_uses_the_reasoning_model_and_reads_its_reply(monkeypatch, reply, expected):
+    import asyncio
+    fake = _FakeOpenAI(reply)
+    idx = kb_docs._Index(vectors=np.array([[1, 0, 0]], dtype=np.float32), passages=["The fee is $10."])
+    monkeypatch.setattr(kb_docs, "_load", lambda kb_id: idx)
+    monkeypatch.setattr(kb_docs, "_api_key", lambda: "sk-test")
+    monkeypatch.setattr(kb_docs, "_async_client", lambda key: fake)
+    kb = KnowledgeBase(name="T", type="documents")
+    assert asyncio.run(kb_docs.answer(kb, "How much is the fee?")) == expected
+    call = fake.calls[0]
+    assert call["model"] == kb_docs.ANSWER_MODEL and call["reasoning_effort"] == kb_docs.ANSWER_REASONING
+    assert "temperature" not in call  # reasoning models refuse it
+    assert "The fee is $10." in call["messages"][1]["content"]

@@ -175,9 +175,9 @@ and the new process starts open. A restart without draining drops every live cal
   node that got the webhook, and put replicas behind the nginx upstream. Until then scale up
   (bigger machine, higher cap) rather than out.
 - A crash drops live calls; Twilio then ends them. There is no automatic retry or callback.
-- Twilio request signatures are not validated on `/incoming`, `/incoming/hold` or `/ws`.
-  Anyone who knows the URL can post fake calls, which the per-caller cap and the queue limit only
-  soften. Validating `X-Twilio-Signature` is the next hardening step.
+- Twilio webhooks (`/incoming`, `/incoming/hold`, `/transfer/done`) are refused unless they carry
+  a valid `X-Twilio-Signature`, and `/ws` only runs a session for a call `/incoming` admitted.
+  `TWILIO_SIGNATURE_CHECK=off` turns the check off, for local testing without Twilio only.
 - Counters reset on restart. Capacity isn't shown in the web app yet; use the API.
 
 ## Code
