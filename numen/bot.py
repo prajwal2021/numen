@@ -70,6 +70,7 @@ from .prompt import system_prompt
 # arrives in between goes together. When the caller stops talking the rest is sent before the
 # commit, so the end of what they said isn't held back.
 STT_SEND_INTERVAL_S = 0.1
+FILLER_REPEAT_S = 5.0
 
 
 class BatchedElevenLabsSTT(ElevenLabsRealtimeSTTService):
@@ -119,6 +120,7 @@ class CallSession:
         # on_assistant_turn_stopped), and whether we've already nudged it this turn.
         self.tool_called = False
         self.nudged = False
+        self.filler_at = 0.0  # when the lookup filler was last said (time.monotonic())
         self._started = asyncio.Event()
         self._stopped = asyncio.Event()
 
@@ -456,8 +458,11 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
         session.tool_called = True
         filler = agent.knowledge.lookup_filler
         # After a nudge the caller has just heard the LLM's own "let me check": don't say it twice.
-        if (filler and not session.nudged
+        # Nor when it was said moments ago: a caller who pauses between two sentences ("Coursera
+        # is asking me to pay. What do I do?") starts a second lookup right after the first.
+        if (filler and not session.nudged and time.monotonic() - session.filler_at > FILLER_REPEAT_S
                 and any(c.function_name == "search_knowledge_base" for c in function_calls)):
+            session.filler_at = time.monotonic()
             log.event("bot_said", source="lookup_filler", text=filler)
             # Kept out of the LLM's context: seeing its own turns open with the filler, the LLM
             # starts writing it as text instead of calling the lookup, and callers hear it twice.

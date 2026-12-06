@@ -468,8 +468,10 @@ def is_no_answer(text: str) -> bool:
 
 
 async def warm(kb: KnowledgeBase) -> None:
-    """Load the knowledge base's vectors before the first question."""
+    """Load the knowledge base's vectors and open the OpenAI connection before the first question."""
     await asyncio.to_thread(_load, kb.id)
+    key = await asyncio.to_thread(_api_key)
+    await _async_client(key).embeddings.create(model=EMBEDDING_MODEL, input=["hello"])
 
 
 async def answer(kb: KnowledgeBase, question: str) -> tuple[bool, str | None]:
