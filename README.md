@@ -124,6 +124,22 @@ for that call). The record has the caller and dialed numbers, the agent, a confi
 answer, result, HTTP status and latency, transfers, errors) and a summary. Server-wide log:
 `logs/server.log` (rotated daily, kept 30 days).
 
+## Claude or OpenAI for conversations
+
+Each agent's language model is set on its Agent tab. GPT models run on the OpenAI key, Claude
+Opus 5.5 on the Anthropic key (Settings > Integrations). The OpenAI key stays needed either way:
+document knowledge bases use it for search and answers. On the server, `deploy/numen-llm` does
+the same without the web app, and writes each change to the audit log:
+
+```bash
+deploy/numen-llm set-anthropic-key    # asks for the key (hidden), checks it, saves it
+deploy/numen-llm use claude           # every agent on Claude Opus 5.5 (or: use claude AGENT_ID)
+deploy/numen-llm use openai           # back to gpt-4.1 (or --model gpt-4.1-mini, or one AGENT_ID)
+deploy/numen-llm status               # which keys are set and each agent's model
+```
+
+New calls pick up a switch at once; calls already in progress keep their model.
+
 ## Capacity and scaling
 
 **How many calls at once?** `MAX_CONCURRENT_CALLS` (default 10). Calls beyond it wait in a queue

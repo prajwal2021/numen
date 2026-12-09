@@ -23,6 +23,7 @@ LLM_MODELS = [
     {"id": "gpt-4.1-mini", "name": "GPT-4.1 mini", "description": "Faster and cheaper."},
     {"id": "gpt-4o", "name": "GPT-4o", "description": "Fast, general purpose."},
     {"id": "gpt-4o-mini", "name": "GPT-4o mini", "description": "Fastest and cheapest."},
+    {"id": "claude-opus-5-5", "name": "Claude Opus 5.5", "description": "Anthropic. Needs the Anthropic key."},
 ]
 
 
@@ -152,6 +153,23 @@ async def openai_check() -> dict:
         async with httpx.AsyncClient(timeout=15) as c:
             r = await c.get("https://api.openai.com/v1/models", headers={"Authorization": f"Bearer {key}"})
         return {"ok": r.status_code == 200, "detail": "Key accepted" if r.status_code == 200 else f"HTTP {r.status_code}"}
+    except Exception as e:
+        return {"ok": False, "detail": str(e)[:300]}
+
+
+async def anthropic_check() -> dict:
+    """The key works and can use the Claude model Numen offers."""
+    from anthropic import APIStatusError, AsyncAnthropic
+
+    key = (await asyncio.to_thread(get_settings)).anthropic_api_key
+    if not key:
+        return {"ok": False, "detail": "Anthropic API key is not set."}
+    try:
+        async with AsyncAnthropic(api_key=key, timeout=15, max_retries=0) as client:
+            await client.models.retrieve("claude-opus-5-5")
+        return {"ok": True, "detail": "Key accepted"}
+    except APIStatusError as e:
+        return {"ok": False, "detail": f"HTTP {e.status_code}: {e.message}"[:300]}
     except Exception as e:
         return {"ok": False, "detail": str(e)[:300]}
 

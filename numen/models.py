@@ -11,7 +11,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 E164 = re.compile(r"^\+[1-9]\d{6,14}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -39,8 +39,14 @@ def _phone(v: str | None) -> str | None:
 
 
 class LLMConfig(BaseModel):
-    provider: Literal["openai"] = "openai"
+    provider: Literal["openai", "anthropic"] = "openai"
     model: str = "gpt-4.1"
+
+    @model_validator(mode="after")
+    def _provider_from_model(self):
+        """Claude models run on Anthropic, the rest on OpenAI: the model decides, so the two can't disagree."""
+        self.provider = "anthropic" if self.model.startswith("claude-") else "openai"
+        return self
 
 
 class VoiceConfig(BaseModel):
@@ -259,6 +265,7 @@ class Settings(BaseModel):
     twilio_auth_token: str = ""
     elevenlabs_api_key: str = ""
     openai_api_key: str = ""
+    anthropic_api_key: str = ""
     # The web app's address, used in password-reset and invite links.
     app_base_url: str = "http://localhost:3000"
     # Outgoing email (password resets, invites)
@@ -271,6 +278,7 @@ class Settings(BaseModel):
 
 
 SECRET_FIELDS = {
-    "settings": ("twilio_auth_token", "elevenlabs_api_key", "openai_api_key", "smtp_password"),
+    "settings": ("twilio_auth_token", "elevenlabs_api_key", "openai_api_key", "anthropic_api_key",
+                 "smtp_password"),
     "knowledge_base": ("api_key",),
 }

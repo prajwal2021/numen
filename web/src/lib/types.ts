@@ -24,7 +24,7 @@ export interface Agent {
   description: string;
   greeting: string;
   prompt: string;
-  llm: { provider: "openai"; model: string };
+  llm: { provider: "openai" | "anthropic"; model: string };
   voice: {
     provider: "elevenlabs";
     voice_id: string;
@@ -212,6 +212,7 @@ export interface Settings {
   twilio_auth_token: string;
   elevenlabs_api_key: string;
   openai_api_key: string;
+  anthropic_api_key: string;
   app_base_url: string;
   smtp_host: string;
   smtp_port: number;
@@ -224,6 +225,7 @@ export interface Settings {
   twilio_auth_token_status?: SecretStatus;
   elevenlabs_api_key_status?: SecretStatus;
   openai_api_key_status?: SecretStatus;
+  anthropic_api_key_status?: SecretStatus;
   twilio_account_sid_source?: string;
   public_base_url_source?: string;
   webhook_url?: string | null;

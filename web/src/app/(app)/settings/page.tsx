@@ -23,7 +23,7 @@ function SecretInput({ status, value, onChange, placeholder }: { status?: Secret
   );
 }
 
-function CheckButton({ provider }: { provider: "twilio" | "elevenlabs" | "openai" }) {
+function CheckButton({ provider }: { provider: "twilio" | "elevenlabs" | "openai" | "anthropic" }) {
   const check = useMutation({ mutationFn: () => api.post<Check>(`/settings/check/${provider}`) });
   return (
     <div className="flex items-center gap-2">
@@ -147,9 +147,15 @@ export default function SettingsPage() {
           </Field>
         </Section>
 
-        <Section title="OpenAI" description="Runs each conversation" icon={Bot} tone="emerald" actions={<CheckButton provider="openai" />}>
+        <Section title="OpenAI" description="Runs conversations on GPT models, and document knowledge bases" icon={Bot} tone="emerald" actions={<CheckButton provider="openai" />}>
           <Field label="API key">
             <SecretInput status={data?.openai_api_key_status} value={form.openai_api_key} onChange={(v) => set({ openai_api_key: v })} placeholder="sk-…" />
+          </Field>
+        </Section>
+
+        <Section title="Anthropic" description="Runs conversations on agents set to a Claude model" icon={Bot} tone="amber" actions={<CheckButton provider="anthropic" />}>
+          <Field label="API key">
+            <SecretInput status={data?.anthropic_api_key_status} value={form.anthropic_api_key} onChange={(v) => set({ anthropic_api_key: v })} placeholder="sk-ant-…" />
           </Field>
         </Section>
 

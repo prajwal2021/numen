@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Install the Anthropic key and switch agents between OpenAI and Claude, on the server.
+#   deploy/numen-llm status
+#   deploy/numen-llm set-anthropic-key      (asks for the key, hidden)
+#   deploy/numen-llm use claude [AGENT_ID]
+#   deploy/numen-llm use openai [AGENT_ID]
+set -euo pipefail
+cd "$(dirname "$0")"
+tty=()
+[ -t 0 ] || tty=(-T)
+exec docker compose exec "${tty[@]}" -w /app -e PYTHONPATH=/app backend python -m numen.llm_cli "$@"

@@ -42,6 +42,7 @@ from pipecat.serializers.twilio import TwilioFrameSerializer
 from pipecat.services.elevenlabs.stt import ElevenLabsRealtimeSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.services.llm_service import FunctionCallParams
+from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport
@@ -377,6 +378,46 @@ def prewarm() -> None:
     ElevenLabsTTSService(api_key="prewarm", settings=ElevenLabsTTSService.Settings(voice="prewarm"))
     ElevenLabsRealtimeSTTService(api_key="prewarm")
     OpenAILLMService(api_key="prewarm")
+    AnthropicLLMService(api_key="prewarm")
+
+
+def make_llm(model: str, prompt: str, settings):
+    """The conversation's LLM service for `model` (Claude models on Anthropic, the rest on
+    OpenAI), and a warm-up to run while the greeting plays.
+
+    The call's first LLM request opens a new connection and was taking 0.7-4.6 s to start
+    answering (later ones ~0.45 s), so the caller's first question waited. The warm-up makes a
+    one-token request, so the connection is open by the time they ask."""
+    if model.startswith("claude-"):
+        # Pipecat runs Claude Opus 5.5 at low effort by default: the fastest it answers.
+        llm = AnthropicLLMService(
+            api_key=settings.anthropic_api_key,
+            settings=AnthropicLLMService.Settings(model=model, system_instruction=prompt,
+                                                  enable_prompt_caching=True),
+        )
+
+        async def request():
+            await llm._client.messages.create(model=model, max_tokens=1, system=prompt,
+                                              output_config={"effort": "low"},
+                                              messages=[{"role": "user", "content": "Hello"}])
+    else:
+        llm = OpenAILLMService(
+            api_key=settings.openai_api_key,
+            settings=OpenAILLMService.Settings(model=model, system_instruction=prompt),
+        )
+
+        async def request():
+            await llm._client.chat.completions.create(
+                model=model, max_completion_tokens=1,
+                messages=[{"role": "system", "content": prompt}, {"role": "user", "content": "Hello"}])
+
+    async def warm():
+        try:
+            await request()
+        except Exception as e:
+            logger.debug(f"LLM warm-up failed (harmless): {e}")
+
+    return llm, warm
 
 
 # ---------------------------------------------------------------------------- the call
@@ -430,20 +471,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
             filter_background_audio=conv.background_voice_filter != "off",
         ),
     )
-    llm = OpenAILLMService(
-        api_key=settings.openai_api_key,
-        settings=OpenAILLMService.Settings(model=agent.llm.model, system_instruction=prompt),
-    )
-    async def warm_llm():
-        """The call's first LLM request opens a new connection to OpenAI and was taking 0.7-4.6 s
-        to start answering (later ones ~0.45 s), so the caller's first question waited. Make a
-        one-token request while the greeting plays: the connection is open by the time they ask."""
-        try:
-            await llm._client.chat.completions.create(
-                model=agent.llm.model, max_completion_tokens=1,
-                messages=[{"role": "system", "content": prompt}, {"role": "user", "content": "Hello"}])
-        except Exception as e:
-            logger.debug(f"LLM warm-up failed (harmless): {e}")
+    llm, warm_llm = make_llm(agent.llm.model, prompt, settings)
 
     tools = [search_knowledge_base] if kb else []
     if agent.routing.can_transfer:

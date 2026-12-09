@@ -136,6 +136,7 @@ _ENV = {
     "twilio_auth_token": "TWILIO_AUTH_TOKEN",
     "elevenlabs_api_key": "ELEVENLABS_API_KEY",
     "openai_api_key": "OPENAI_API_KEY",
+    "anthropic_api_key": "ANTHROPIC_API_KEY",
     "public_base_url": "PUBLIC_BASE_URL",
     "app_base_url": "APP_BASE_URL",
 }

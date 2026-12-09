@@ -22,7 +22,7 @@ from .prompt import system_prompt
 
 router = APIRouter(prefix="/api", dependencies=[Depends(auth.current_user)])
 ADMIN = [Depends(auth.require_admin)]
-SECRETS = ("twilio_auth_token", "elevenlabs_api_key", "openai_api_key", "smtp_password")
+SECRETS = ("twilio_auth_token", "elevenlabs_api_key", "openai_api_key", "anthropic_api_key", "smtp_password")
 
 
 def _note(request: Request, target: str | None = None, **meta) -> None:
@@ -518,7 +518,7 @@ def update_settings(body: dict, request: Request):
 @router.post("/settings/check/{provider}", dependencies=ADMIN)
 async def check_provider(provider: str):
     checks = {"twilio": integrations.twilio_check, "elevenlabs": integrations.elevenlabs_check,
-              "openai": integrations.openai_check}
+              "openai": integrations.openai_check, "anthropic": integrations.anthropic_check}
     if provider not in checks:
         _404("provider")
     return await checks[provider]()
