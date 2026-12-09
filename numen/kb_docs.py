@@ -30,7 +30,7 @@ from loguru import logger
 from openai import AsyncOpenAI, OpenAI
 from sqlalchemy import delete, func, insert, select, update
 
-from . import store
+from . import ai_usage, store
 from .models import KnowledgeBase, new_id
 
 CHUNK_SIZE = 1200
@@ -292,6 +292,8 @@ def embed_passages(passages: list[str], key: str) -> np.ndarray:
     out = []
     for i in range(0, len(passages), EMBED_BATCH):
         r = client.embeddings.create(model=EMBEDDING_MODEL, input=passages[i:i + EMBED_BATCH])
+        ai_usage.record(app="numen", project=None, feature="kb-index", model=EMBEDDING_MODEL, usage=getattr(r, "usage", None),
+                        provider="openai", kind="embedding")
         out.extend(d.embedding for d in sorted(r.data, key=lambda d: d.index))
     return _normalise(np.asarray(out, dtype=np.float32))
 
@@ -492,6 +494,8 @@ async def answer(kb: KnowledgeBase, question: str) -> tuple[bool, str | None]:
     key = await asyncio.to_thread(_api_key)
     client = _async_client(key)
     r = await client.embeddings.create(model=EMBEDDING_MODEL, input=[question])
+    ai_usage.record(app="numen", project=None, feature="kb-search", model=EMBEDDING_MODEL, usage=getattr(r, "usage", None),
+                    provider="openai", kind="embedding")
     q = _normalise(np.asarray([r.data[0].embedding], dtype=np.float32))[0]
     passages = search(idx, q)
     excerpts = "\n\n".join(f"[{n}] {p}" for n, p in enumerate(passages, 1))
@@ -504,6 +508,7 @@ async def answer(kb: KnowledgeBase, question: str) -> tuple[bool, str | None]:
             {"role": "user", "content": f"Excerpts:\n{excerpts}\n\nCaller's question: {question}"},
         ],
     )
+    ai_usage.record(app="numen", project=None, feature="kb-answer", model=ANSWER_MODEL, message=chat)
     # The model sometimes follows a partial answer with NO_ANSWER: keep the part it could answer.
     text = (chat.choices[0].message.content or "").replace(NO_ANSWER, "").strip()
     if not text or is_no_answer(text):

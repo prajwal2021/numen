@@ -19,6 +19,7 @@ from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnal
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.frames.frames import (
+    MetricsFrame,
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     EndWorkerFrame,
@@ -29,6 +30,8 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
     VADUserStoppedSpeakingFrame,
 )
+from pipecat.metrics.metrics import LLMUsageMetricsData
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -52,7 +55,7 @@ from pipecat.turns.user_mute.base_user_mute_strategy import BaseUserMuteStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
-from . import audit, kb_client, routing, store
+from . import ai_routing, ai_usage, audit, kb_client, routing, store
 from .audio import (
     LOUDNESS_DB_BY_FILTER,
     CallerSpeechTurnStartStrategy,
@@ -61,7 +64,7 @@ from .audio import (
 )
 from .capacity import limiter
 from .calllog import CallLog
-from .models import Agent, KnowledgeBase
+from .models import Agent, KnowledgeBase, LLMConfig
 from .prompt import system_prompt
 
 # Twilio sends 20 ms of audio per message; passing each on as its own STT message is 50 a
@@ -381,6 +384,40 @@ def prewarm() -> None:
     AnthropicLLMService(api_key="prewarm")
 
 
+class UsageObserver(BaseObserver):
+    """Writes one AI_USAGE line (tokens and model, never text) for every reply the call's LLM makes, for the
+    Compass Operations Console. Pipecat reports Anthropic input net of the cache and OpenAI input gross of it."""
+
+    def __init__(self, agent: Agent, call_sid: str | None):
+        super().__init__()
+        self._agent, self._call_sid = agent, call_sid
+
+    async def on_push_frame(self, data: FramePushed):
+        if not isinstance(data.frame, MetricsFrame) or not getattr(data, "first_push", True):
+            return
+        for m in data.frame.data:
+            if not isinstance(m, LLMUsageMetricsData):
+                continue
+            u, model = m.value, m.model or self._agent.llm.model
+            if ai_routing.provider_of(model) == "anthropic":
+                usage = {"input_tokens": u.prompt_tokens, "output_tokens": u.completion_tokens,
+                         "cache_read_input_tokens": u.cache_read_input_tokens or 0,
+                         "cache_creation_input_tokens": u.cache_creation_input_tokens or 0}
+            else:
+                usage = {"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens,
+                         "prompt_tokens_details": {"cached_tokens": u.cache_read_input_tokens or 0}}
+            ai_usage.record(app="numen", project=self._agent.id, project_name=self._agent.name, feature="conversation",
+                            model=model, usage=usage, ref=self._call_sid)
+
+
+def routed_model(agent: Agent, settings) -> str:
+    """The conversation model: the Operations Console's choice for this agent if it made one (and that provider's
+    key is set), otherwise the agent's own setting."""
+    keys = {"anthropic": bool(settings.anthropic_api_key), "openai": bool(settings.openai_api_key)}
+    choice = ai_routing.choice("numen", agent.id, keys=keys)
+    return choice["main"] if choice else agent.llm.model
+
+
 def make_llm(model: str, prompt: str, settings):
     """The conversation's LLM service for `model` (Claude models on Anthropic, the rest on
     OpenAI), and a warm-up to run while the greeting plays.
@@ -397,9 +434,12 @@ def make_llm(model: str, prompt: str, settings):
         )
 
         async def request():
-            await llm._client.messages.create(model=model, max_tokens=1, system=prompt,
-                                              output_config={"effort": "low"},
-                                              messages=[{"role": "user", "content": "Hello"}])
+            extra = {} if model.startswith("claude-haiku-4") else {"output_config": {"effort": "low"}}
+            started = time.monotonic()
+            r = await llm._client.messages.create(model=model, max_tokens=1, system=prompt,
+                                                  messages=[{"role": "user", "content": "Hello"}], **extra)
+            ai_usage.record(app="numen", project=None, feature="warm-up", model=model, message=r,
+                            ms=(time.monotonic() - started) * 1000)
     else:
         llm = OpenAILLMService(
             api_key=settings.openai_api_key,
@@ -407,9 +447,14 @@ def make_llm(model: str, prompt: str, settings):
         )
 
         async def request():
-            await llm._client.chat.completions.create(
-                model=model, max_completion_tokens=1,
-                messages=[{"role": "system", "content": prompt}, {"role": "user", "content": "Hello"}])
+            effort = ai_routing.openai_effort(model)
+            # reasoning models need room to think even for "Hello": a cap below ~64 is refused outright
+            extra = {"reasoning_effort": effort, "max_completion_tokens": 256} if effort else {"max_completion_tokens": 1}
+            started = time.monotonic()
+            r = await llm._client.chat.completions.create(
+                model=model, messages=[{"role": "system", "content": prompt}, {"role": "user", "content": "Hello"}], **extra)
+            ai_usage.record(app="numen", project=None, feature="warm-up", model=model, message=r,
+                            ms=(time.monotonic() - started) * 1000)
 
     async def warm():
         try:
@@ -446,6 +491,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
                   call_sid: str | None) -> None:
     # Blocking database reads run in threads: the event loop also carries every other live call's audio.
     settings = await asyncio.to_thread(store.get_settings)
+    model = routed_model(agent, settings)
+    if model != agent.llm.model:        # the console chose another model: the call (and its log) uses that one
+        agent = agent.model_copy(update={"llm": LLMConfig(model=model)})
+    ai_usage.current.set((agent.id, agent.name, call_sid))      # usage lines from this call name this agent
     kb_id = agent.knowledge.knowledge_base_id
     kb = await asyncio.to_thread(store.get, KnowledgeBase, kb_id) if kb_id else None
     session = CallSession(agent, kb, call_sid, log)
@@ -548,6 +597,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, agent:
 
     worker = PipelineWorker(
         Pipeline([transport.input(), stt, user_aggregator, llm, tts, transport.output(), assistant_aggregator]),
+        observers=[UsageObserver(agent, call_sid)],
         params=PipelineParams(
             audio_in_sample_rate=8000,  # Twilio media streams are 8 kHz mu-law
             audio_out_sample_rate=8000,
